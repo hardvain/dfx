@@ -8,10 +8,11 @@ DFX aims to be a unified engine supporting streaming, ETL, and query workloads o
 
 ## Decision
 
-We will implement three distinct but integrated modes:
-1. **Query Mode**: Leverage DataFusion's existing capabilities for analytical queries
-2. **ETL Mode**: Use DataFusion's batch processing with additional connectors
-3. **Streaming Mode**: Extend DataFusion with streaming-specific operators
+We will implement two distinct but integrated modes:
+1. **Query Mode (Batch)**: Leverage DataFusion's existing capabilities for analytical queries and batch ETL operations
+2. **Streaming Mode**: Extend DataFusion with streaming-specific operators
+
+**Key Architectural Decision**: Both batch and streaming sources will use DataFusion's `TableProvider` trait, ensuring a unified architecture. Streaming-specific operators will be implemented as LogicalPlan and ExecutionPlan extensions.
 
 ## Architecture Overview
 
@@ -20,8 +21,8 @@ pub struct DfxEngine {
     /// DataFusion session context
     session: SessionContext,
     
-    /// Mode-specific configurations
-    mode: EngineMode,
+    /// Execution mode
+    mode: ExecutionMode,
     
     /// State backend for streaming
     state_backend: Option<Arc<dyn StateBackend>>,
@@ -30,19 +31,27 @@ pub struct DfxEngine {
     checkpoint_coordinator: Option<Arc<CheckpointCoordinator>>,
 }
 
-pub enum EngineMode {
-    Query(QueryConfig),
-    ETL(ETLConfig),
-    Streaming(StreamingConfig),
+pub enum ExecutionMode {
+    /// Batch processing (includes both queries and ETL)
+    Batch,
+    /// Streaming processing with micro-batches
+    Streaming,
 }
 ```
 
+### Unified TableProvider Architecture
+
+All data sources (batch and streaming) implement `TableProvider`:
+- **Batch sources**: Return `ExecutionPlan` that terminates (stream returns `None`)
+- **Streaming sources**: Return `ExecutionPlan` that never terminates (infinite stream)
+- **Streaming operators**: Implemented as `UserDefinedLogicalNode` and custom `ExecutionPlan`
+
 ---
 
-## 1. Query Mode
+## 1. Batch Mode (Query + ETL)
 
 ### Overview
-Query mode leverages DataFusion's existing analytical query capabilities with minimal extensions. This is for OLAP-style queries on bounded datasets.
+Batch mode leverages DataFusion's existing capabilities for both analytical queries and ETL operations on bounded datasets. ETL is just batch processing with additional connectors and write operations.
 
 ### What DataFusion Provides (Out-of-the-box)
 - ✅ SQL parsing and planning
@@ -54,12 +63,21 @@ Query mode leverages DataFusion's existing analytical query capabilities with mi
 - ✅ Arrow columnar processing
 - ✅ Basic S3 support via object_store crate
 
-### What We Need to Add
+### What We Need to Add for Batch Mode
+
+#### Query Features:
 - ❌ Enterprise catalog integration (Hive Metastore, AWS Glue, Unity Catalog)
 - ❌ Advanced cloud storage features (request signing, IAM roles)
 - ❌ Query result caching layer
 - ❌ Custom UDFs for domain-specific logic
 - ❌ Query history and monitoring
+
+#### ETL Features:
+- ❌ **Database Connectors via TableProvider**: PostgreSQL, MySQL, etc.
+- ❌ **Partitioned Write Operations**: Hive-style partitioning
+- ❌ **CDC Support**: Incremental processing with watermarks
+- ❌ **Transaction Support**: Two-phase commit, WAL
+- ❌ **Data Quality Operators**: Validation and cleansing
 
 ### DfxFrame API Usage
 
@@ -127,48 +145,43 @@ pub fn optimize_query_plan(plan: LogicalPlan) -> Result<LogicalPlan> {
 }
 ```
 
----
+### Database Connectivity via TableProvider
 
-## 2. ETL Mode
+Database connectors are implemented as `CatalogProvider` and `TableProvider`:
 
-### Overview
-ETL mode focuses on batch data transformation and movement between systems. Uses DataFusion's batch processing with significant additional connectors and transformations.
+```rust
+// PostgreSQL appears as just another catalog
+pub struct PostgresCatalog implements CatalogProvider {
+    // Lists schemas (public, etc.)
+}
 
-### What DataFusion Provides
-- ✅ Batch execution engine
-- ✅ Basic file reading (Parquet, CSV, JSON)
-- ✅ Data transformations (filter, project, join, aggregate)
-- ✅ Basic Parquet writing
-- ✅ Memory management for large datasets
+pub struct PostgresTableProvider implements TableProvider {
+    async fn scan() -> Arc<dyn ExecutionPlan> {
+        // Returns PostgresExec that fetches data
+        // Supports predicate and projection pushdown
+    }
+}
 
-### What We Need to Add
-- ❌ **Database Connectors**: JDBC, ODBC, native drivers (Postgres, MySQL, etc.)
-- ❌ **Advanced Write Operations**: 
-  - Partitioned writes
-  - Atomic multi-file commits
-  - Format-specific writers (Iceberg, Delta Lake, Hudi)
-- ❌ **CDC Support**: Change data capture and merge operations
-- ❌ **Data Quality**: Validation, profiling, cleansing operators
-- ❌ **Orchestration**: Job scheduling, dependency management
-- ❌ **Incremental Processing**: Watermark tracking, incremental loads
-- ❌ **Transaction Support**: ACID guarantees for multi-table operations
+// Usage is seamless
+engine.register_catalog("postgres", PostgresCatalog::new(connection_string));
+let df = engine.sql("SELECT * FROM postgres.public.users").await?;
 
 ### DfxFrame API Usage
 
 ```rust
-// Example: ETL pipeline from multiple sources to data lake
-async fn etl_example() -> Result<()> {
-    let ctx = DfxEngine::new(EngineMode::ETL(ETLConfig {
-        parallelism: 16,
-        memory_limit: 8_000_000_000, // 8GB
-        spill_to_disk: true,
-    }));
+// Example: Batch ETL pipeline (no separate ETL mode needed)
+async fn batch_etl_example() -> Result<()> {
+    let ctx = DfxEngine::new(); // Default is batch mode
     
-    // Extract from multiple sources
-    let orders = ctx.read_postgres("postgres://db/orders")
+    // Register database catalogs
+    ctx.register_catalog("postgres", PostgresCatalog::new(pg_config))?;
+    ctx.register_catalog("mysql", MySQLCatalog::new(mysql_config))?;
+    
+    // Extract from multiple sources using SQL
+    let orders = ctx.sql("SELECT * FROM postgres.public.orders")
         .await?;
     
-    let customers = ctx.read_mysql("mysql://db/customers")
+    let customers = ctx.sql("SELECT * FROM mysql.db.customers")
         .await?;
     
     // Transform: Join and enrich
@@ -274,10 +287,12 @@ pub struct S3SinkExec {
 
 ---
 
-## 3. Streaming Mode
+---
+
+## 2. Streaming Mode
 
 ### Overview
-Streaming mode requires extensive extensions to DataFusion for unbounded data processing. DataFusion has minimal streaming support, so most features need to be built from scratch.
+Streaming mode requires extensive extensions to DataFusion for unbounded data processing. The key architectural decision is that streaming sources are still `TableProvider` implementations, but they return `ExecutionPlan` instances that produce infinite streams. Streaming-specific operators (windows, watermarks, etc.) are implemented as LogicalPlan and ExecutionPlan extensions.
 
 ### What DataFusion Provides (Limited)
 - ✅ `Stream` trait for async record batch streams
@@ -300,28 +315,52 @@ Streaming mode requires extensive extensions to DataFusion for unbounded data pr
 - ❌ **Stream Sinks**: With transactional guarantees
 - ❌ **Recovery**: From checkpoints/savepoints
 
+### Architectural Approach
+
+#### Sources as TableProviders
+All streaming sources implement `TableProvider`, maintaining architectural consistency:
+
+```rust
+// Streaming source is just a TableProvider
+let kafka_provider = KafkaTableProvider::new(config);
+ctx.register_table("events", Arc::new(kafka_provider))?;
+
+// Use it like any other table
+let stream = ctx.table("events").await?;
+```
+
+#### Streaming Operators as Plan Extensions
+Streaming-specific operators are added as logical plan nodes:
+
+```rust
+// DfxFrame methods add logical nodes
+stream
+    .with_watermark("timestamp", Duration::from_secs(5))  // Adds WatermarkNode
+    .key_by(vec!["user_id"])                             // Adds KeyByNode
+    .tumbling_window("timestamp", Duration::from_secs(60)) // Adds WindowNode
+    .aggregate(...)                                       // Standard DataFusion
+```
+
 ### DfxFrame API Usage
 
 ```rust
 // Example: Real-time analytics with windowing
 async fn streaming_example() -> Result<()> {
-    let ctx = DfxEngine::new(EngineMode::Streaming(StreamingConfig {
-        checkpoint_interval: Duration::from_secs(60),
-        watermark_interval: Duration::from_secs(1),
-        state_backend: StateBackendType::RocksDB,
-    }));
+    let ctx = DfxEngine::with_mode(ExecutionMode::Streaming)?;
     
-    // Create stream from Kafka
-    let events = ctx.stream_from_kafka(KafkaConfig {
-        brokers: vec!["localhost:9092"],
-        topic: "events",
-        consumer_group: "dfx-processor",
-    })
-    .await?
-    .with_watermark("event_time", Duration::from_secs(5))?;
+    // Register Kafka as a table
+    ctx.register_table("events", Arc::new(
+        KafkaTableProvider::new(KafkaConfig {
+            brokers: vec!["localhost:9092"],
+            topic: "events",
+            consumer_group: "dfx-processor",
+        })
+    ))?;
     
-    // Tumbling window aggregation
-    let windowed = events
+    // Query using standard DataFrame API with streaming extensions
+    let windowed = ctx.table("events")
+        .await?
+        .with_watermark("event_time", Duration::from_secs(5))?
         .key_by(vec!["user_id"])?
         .tumbling_window("event_time", Duration::from_secs(60))?
         .aggregate(
@@ -332,11 +371,15 @@ async fn streaming_example() -> Result<()> {
             ]
         )?;
     
-    // Write results to sink
-    windowed.write_to_kafka(KafkaConfig {
-        brokers: vec!["localhost:9092"],
-        topic: "aggregated_events",
-    }).await?;
+    // Register sink as table and write
+    ctx.register_table("output", Arc::new(
+        KafkaTableProvider::sink_mode(KafkaConfig {
+            brokers: vec!["localhost:9092"],
+            topic: "aggregated_events",
+        })
+    ))?;
+    
+    windowed.write_table("output").await?;
     
     Ok(())
 }
@@ -1051,83 +1094,88 @@ pub fn create_streaming_session() -> SessionContext {
 
 | Mode | DataFusion Provides | We Must Build | Effort |
 |------|-------------------|--------------|---------|
-| **Query** | 90% (SQL engine, optimization, execution) | 10% (catalogs, monitoring) | **Low** |
-| **ETL** | 50% (transformations, basic I/O) | 50% (connectors, writes, CDC) | **Medium** |
-| **Streaming** | 10% (basic traits) | 90% (everything else) | **High** |
+| **Batch (Query + ETL)** | 70% (SQL engine, optimization, execution, basic I/O) | 30% (database connectors via TableProvider, partitioned writes, CDC) | **Medium** |
+| **Streaming** | 10% (basic traits, ExecutionPlan) | 90% (sources, operators, state, checkpointing, watermarks) | **High** |
 
 ## Implementation Approach
 
-### Phase 1: Query Mode (Quick Win)
-**Timeline: 1-2 months**
-- Use DataFusion as-is for analytical queries
-- Add catalog integration (Hive, Glue)
-- Implement result caching
-- **Delivers immediate value with minimal effort**
+### Phase 1: Enhanced Batch Mode
+**Timeline: 2-3 months**
+- Database connectors as TableProvider (PostgreSQL, MySQL)
+- Partitioned write operations
+- CDC support for incremental processing
+- Transaction support
+- **Unifies query and ETL workloads in one mode**
 
-### Phase 2: ETL Mode (Moderate Extension)
+### Phase 2: Streaming Mode Foundation
 **Timeline: 3-4 months**
-- Build JDBC/ODBC connectors
-- Implement partitioned parallel writes
-- Add Iceberg/Delta Lake support
-- Build CDC merge operators
-- **Significant work but achievable by extending DataFusion**
 
-### Phase 3: Streaming Mode (Major Development)
-**Timeline: 6-12 months**
-
-This is essentially building a streaming engine on top of DataFusion:
-
-1. **Core Streaming Runtime** (2-3 months)
-   - Watermark system
-   - Basic windowing
-   - State management
+#### Core Components:
+1. **Streaming TableProviders** (1 month)
+   - KafkaTableProvider with infinite ExecutionPlan
+   - Basic watermark generation
    
-2. **Connectors** (2-3 months)
-   - Kafka source/sink
-   - Other streaming sources
+2. **Streaming Operators as Plan Extensions** (2 months)
+   - KeyByNode/KeyByExec for partitioning
+   - WindowNode/WindowExec for windowing
+   - WatermarkNode/WatermarkExec for watermarks
+   - Custom ExtensionPlanner for conversion
    
-3. **Advanced Features** (3-4 months)
-   - Checkpointing
-   - Exactly-once semantics
-   - Stream joins
+3. **State Management** (1 month)
+   - In-memory state backend
+   - Basic checkpointing
+
+### Phase 3: Production Streaming
+**Timeline: 3-4 months**
+
+1. **Advanced State** (1 month)
+   - RocksDB backend
+   - State TTL
+   
+2. **Exactly-Once Semantics** (1 month)
+   - Checkpoint barriers
+   - Two-phase commit sinks
+   
+3. **Advanced Operators** (2 months)
+   - Stream-stream joins
+   - Session windows
    - Pattern detection
-   
-4. **Production Hardening** (2-3 months)
-   - Performance optimization
-   - Fault tolerance
-   - Monitoring
-
-**Note**: Consider using Apache Flink's design patterns or even evaluating if we should use Flink/Arroyo instead of building from scratch.
 
 ---
 
+## Architectural Benefits
+
+### Unified TableProvider Approach
+**Pros:**
+- Single abstraction for all data sources (batch and streaming)
+- Seamless federation between batch and streaming tables
+- Reuse DataFusion's optimizer for streaming queries
+- Dynamic source registration at runtime
+- Consistent SQL interface across modes
+
+**Cons:**
+- Some runtime overhead vs compiled approach (like Arroyo)
+- Need to extend DataFusion's planner with custom operators
+
 ## Trade-offs
 
-### Query Mode
+### Batch Mode (Query + ETL)
 **Pros:**
 - Minimal implementation effort
 - Full DataFusion optimization benefits
-- Excellent performance for OLAP
+- Excellent performance for OLAP and ETL
+- Single mode for all batch workloads
 
 **Cons:**
 - Limited to bounded data
 - No real-time capabilities
-
-### ETL Mode
-**Pros:**
-- Good balance of batch performance
-- Reuses DataFusion optimizations
-- Handles large-scale transformations
-
-**Cons:**
-- Not suitable for low-latency
-- Requires orchestration for scheduling
 
 ### Streaming Mode
 **Pros:**
 - Real-time processing
 - Exactly-once semantics
 - Stateful computations
+- Reuses batch operators where possible
 
 **Cons:**
 - Significant implementation complexity
@@ -1138,10 +1186,12 @@ This is essentially building a streaming engine on top of DataFusion:
 
 ## Decision Rationale
 
-This three-mode approach allows us to:
-1. **Quickly deliver value** with Query and ETL modes using DataFusion's existing capabilities
-2. **Differentiate** with a unified API across all three modes
-3. **Incrementally build** streaming capabilities without blocking other features
-4. **Optimize separately** for each workload type
+This two-mode approach with unified TableProvider architecture allows us to:
 
-The unified DfxFrame API provides a consistent interface while allowing mode-specific optimizations underneath.
+1. **Maintain architectural consistency** - All sources are TableProviders, all operators are ExecutionPlans
+2. **Enable seamless interoperability** - Can JOIN streaming and batch tables naturally
+3. **Reduce complexity** - No separate ETL mode; it's just batch processing with more connectors
+4. **Leverage DataFusion fully** - Optimizer, expressions, and functions work for streaming too
+5. **Build incrementally** - Start with batch, add streaming operators as plan extensions
+
+The key insight is that streaming is just batch processing that never ends, with added state management and watermarks. By using TableProvider for everything and implementing streaming operators as plan extensions, we maintain a clean, extensible architecture.

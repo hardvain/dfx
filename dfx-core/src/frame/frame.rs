@@ -22,8 +22,6 @@ use std::sync::Arc;
 pub enum ExecutionMode {
     /// Query mode - for analytical queries on bounded data
     Query,
-    /// ETL mode - for batch data transformation
-    ETL,
     /// Streaming mode - for unbounded data processing
     Streaming,
 }

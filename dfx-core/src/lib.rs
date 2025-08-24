@@ -2,6 +2,7 @@ pub mod catalog;
 pub mod engine;
 pub mod frame;
 pub mod query_manager;
+pub mod streaming;
 pub mod types;
 pub mod udf;
 

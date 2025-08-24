@@ -545,9 +545,6 @@ async fn test_execution_modes() -> Result<()> {
     let query_engine = DfxEngine::with_mode(ExecutionMode::Query)?;
     assert_eq!(query_engine.mode(), ExecutionMode::Query);
     
-    let etl_engine = DfxEngine::with_mode(ExecutionMode::ETL)?;
-    assert_eq!(etl_engine.mode(), ExecutionMode::ETL);
-    
     let streaming_engine = DfxEngine::with_mode(ExecutionMode::Streaming)?;
     assert_eq!(streaming_engine.mode(), ExecutionMode::Streaming);
     
