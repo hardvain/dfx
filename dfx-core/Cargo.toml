@@ -1,0 +1,23 @@
+[package]
+name = "dfx-core"
+version = { workspace = true }
+edition = { workspace = true }
+authors = { workspace = true }
+license = { workspace = true }
+
+[dependencies]
+datafusion = { workspace = true }
+arrow = { workspace = true }
+arrow-flight = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+
+# Additional dependencies for production features
+async-trait = "0.1"
+tracing = "0.1"
+parking_lot = "0.12"
+num_cpus = "1.16"
