@@ -149,6 +149,9 @@ struct WatermarkAssigningStream {
     
     /// Periodic interval for watermark emission
     periodic_interval: Option<Interval>,
+    
+    /// Whether we've emitted the final watermark
+    final_watermark_emitted: bool,
 }
 
 impl WatermarkAssigningStream {
@@ -174,6 +177,7 @@ impl WatermarkAssigningStream {
             context: Arc::new(Mutex::new(WatermarkContext::default())),
             schema,
             periodic_interval,
+            final_watermark_emitted: false,
         }
     }
     
@@ -298,8 +302,9 @@ impl Stream for WatermarkAssigningStream {
             }
             Poll::Ready(Some(Err(e))) => Poll::Ready(Some(Err(e))),
             Poll::Ready(None) => {
-                // Stream ended, emit final watermark
-                if let Some(ref mut _gen) = self.generator {
+                // Stream ended, emit final watermark once
+                if !self.final_watermark_emitted && self.generator.is_some() {
+                    self.final_watermark_emitted = true;
                     let mut context = self.context.lock().unwrap();
                     context.update_watermark(Watermark::MaxWatermark);
                     
@@ -307,7 +312,6 @@ impl Stream for WatermarkAssigningStream {
                     let empty_batch = RecordBatch::new_empty(self.schema.clone());
                     let final_batch = attach_watermark(empty_batch, Watermark::MaxWatermark);
                     
-                    // Return the final batch, then None on next poll
                     Poll::Ready(Some(Ok(final_batch)))
                 } else {
                     Poll::Ready(None)

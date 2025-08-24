@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use arrow::array::{Float64Array, Int64Array};
+use arrow::array::{Float64Array, Int64Array, UInt64Array};
 use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 use datafusion::dataframe::DataFrameWriteOptions;
 use datafusion::execution::context::SessionContext;
@@ -336,10 +336,20 @@ async fn test_streaming_window_function() -> Result<()> {
     
     // Check that row numbers start from 1
     for batch in &batches {
-        let row_num_array = batch.column(3).as_any().downcast_ref::<Int64Array>().unwrap();
-        for i in 0..row_num_array.len() {
-            let row_num = row_num_array.value(i);
-            assert!(row_num >= 1, "Row number should start from 1");
+        // The row_num column might be UInt64 instead of Int64
+        if let Some(row_num_array) = batch.column(3).as_any().downcast_ref::<Int64Array>() {
+            for i in 0..row_num_array.len() {
+                let row_num = row_num_array.value(i);
+                assert!(row_num >= 1, "Row number should start from 1");
+            }
+        } else if let Some(row_num_array) = batch.column(3).as_any().downcast_ref::<UInt64Array>() {
+            for i in 0..row_num_array.len() {
+                let row_num = row_num_array.value(i);
+                assert!(row_num >= 1, "Row number should start from 1");
+            }
+        } else {
+            panic!("Column 3 should be row_num with Int64 or UInt64 type, but got: {:?}", 
+                   batch.column(3).data_type());
         }
     }
     

@@ -1,2 +1,6 @@
-// Placeholder for streaming operators
-// TODO: Implement streaming operators like window, watermark, etc.
+pub mod window;
+
+pub use window::{
+    TumblingWindowExec, SlidingWindowExec, SessionWindowExec,
+    WindowConfig, WindowType, WindowAggregation,
+};
