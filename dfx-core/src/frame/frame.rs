@@ -77,46 +77,6 @@ impl DfxFrame {
     }
     
     // ========================================================================
-    // Reading Methods
-    // ========================================================================
-    
-    /// Read a Parquet file or files
-    pub async fn read_parquet(
-        ctx: Arc<SessionContext>,
-        path: &str,
-    ) -> DfxResult<Self> {
-        let df = ctx.read_parquet(path, ParquetReadOptions::default()).await?;
-        Ok(Self::new(df, ctx))
-    }
-    
-    /// Read a CSV file or files
-    pub async fn read_csv(
-        ctx: Arc<SessionContext>,
-        path: &str,
-    ) -> DfxResult<Self> {
-        let df = ctx.read_csv(path, CsvReadOptions::default()).await?;
-        Ok(Self::new(df, ctx))
-    }
-    
-    /// Read a JSON file or files
-    pub async fn read_json(
-        ctx: Arc<SessionContext>,
-        path: &str,
-    ) -> DfxResult<Self> {
-        let df = ctx.read_json(path, NdJsonReadOptions::default()).await?;
-        Ok(Self::new(df, ctx))
-    }
-    
-    /// Read from a registered table
-    pub async fn from_table(
-        ctx: Arc<SessionContext>,
-        table_name: &str,
-    ) -> DfxResult<Self> {
-        let df = ctx.table(table_name).await?;
-        Ok(Self::new(df, ctx))
-    }
-    
-    // ========================================================================
     // Transformation Methods
     // ========================================================================
     

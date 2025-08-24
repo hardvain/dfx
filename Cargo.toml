@@ -1,5 +1,5 @@
 [workspace]
-members = ["dfx-core", "dfx-cli"]
+members = ["dfx-core"]
 resolver = "2"
 
 [workspace.package]
