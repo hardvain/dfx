@@ -9,9 +9,9 @@ authors = ["DFX Team"]
 license = "Apache-2.0"
 
 [workspace.dependencies]
-datafusion = "42.0"
-arrow = "53.2"
-arrow-flight = "53.2"
+datafusion = "49.0"
+arrow = "55.2"
+arrow-flight = "55.2"
 tokio = { version = "1.39", features = ["rt-multi-thread", "macros", "fs"] }
 anyhow = "1.0"
 futures = "0.3"

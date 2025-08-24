@@ -200,6 +200,7 @@ impl FileSystemCatalogExt for SessionContext {
 // ============================================================================
 
 /// File system based catalog that discovers tables from directory structure
+#[derive(Debug)]
 pub struct FileSystemCatalog {
     config: CatalogConfig,
     base_path: PathBuf,
@@ -387,7 +388,7 @@ impl DfxCatalogProvider for FileSystemCatalog {
         let schema_path = self.base_path.join(name);
         std::fs::create_dir_all(&schema_path)?;
         
-        use datafusion::catalog_common::MemorySchemaProvider;
+        use datafusion::catalog::MemorySchemaProvider;
         let schema = Arc::new(MemorySchemaProvider::new());
         self.register_schema(name, schema)?;
         

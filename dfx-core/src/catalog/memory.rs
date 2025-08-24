@@ -52,7 +52,7 @@ pub trait MemoryCatalogExt {
 #[async_trait]
 impl MemoryCatalogExt for SessionContext {
     async fn create_memory_database(&self, name: &str) -> Result<()> {
-        use datafusion::catalog_common::MemorySchemaProvider;
+        use datafusion::catalog::MemorySchemaProvider;
         
         let schema = Arc::new(MemorySchemaProvider::new());
         self.register_catalog(
@@ -103,6 +103,7 @@ impl MemoryCatalogExt for SessionContext {
 // ============================================================================
 
 /// In-memory catalog implementation for testing and development
+#[derive(Debug)]
 pub struct InMemoryCatalog {
     #[allow(dead_code)]
     config: CatalogConfig,
@@ -140,6 +141,7 @@ impl InMemoryCatalog {
 }
 
 /// Simple in-memory catalog provider for DataFusion
+#[derive(Debug)]
 struct MemoryCatalogProvider {
     schemas: Arc<RwLock<HashMap<String, Arc<dyn SchemaProvider>>>>,
 }
@@ -259,7 +261,7 @@ impl DfxCatalogProvider for InMemoryCatalog {
         name: &str,
         _properties: HashMap<String, String>,
     ) -> Result<()> {
-        use datafusion::catalog_common::MemorySchemaProvider;
+        use datafusion::catalog::MemorySchemaProvider;
         
         let schema = Arc::new(MemorySchemaProvider::new());
         self.register_schema(name, schema)?;
