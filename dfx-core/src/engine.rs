@@ -1,6 +1,12 @@
 use crate::frame::{DfxFrame, ExecutionMode};
 use crate::query_manager::QueryManager;
+use crate::udf::builders;
 use anyhow::Result;
+use arrow::array::ArrayRef;
+use arrow::datatypes::DataType;
+use datafusion::logical_expr::{
+    Accumulator, AggregateUDF, PartitionEvaluator, ScalarUDF, Volatility, WindowUDF,
+};
 use datafusion::prelude::*;
 use std::sync::Arc;
 
@@ -167,6 +173,126 @@ impl DfxEngine {
         } else {
             Err(anyhow::anyhow!("Catalog '{}' not found", catalog))
         }
+    }
+
+    // ========================================================================
+    // UDF Registration Methods
+    // ========================================================================
+
+    /// Register a scalar UDF (User-Defined Function)
+    pub fn register_udf(&self, udf: ScalarUDF) {
+        self.ctx.register_udf(udf);
+    }
+
+    /// Register an aggregate UDF (User-Defined Aggregate Function)
+    pub fn register_udaf(&self, udaf: AggregateUDF) {
+        self.ctx.register_udaf(udaf);
+    }
+
+    /// Register a window UDF (User-Defined Window Function)
+    pub fn register_udwf(&self, udwf: WindowUDF) {
+        self.ctx.register_udwf(udwf);
+    }
+
+    /// Deregister a scalar UDF
+    pub fn deregister_udf(&self, name: &str) -> Result<()> {
+        self.ctx.deregister_udf(name);
+        Ok(())
+    }
+
+    /// Deregister an aggregate UDF
+    pub fn deregister_udaf(&self, name: &str) -> Result<()> {
+        self.ctx.deregister_udaf(name);
+        Ok(())
+    }
+
+    /// Deregister a window UDF
+    pub fn deregister_udwf(&self, name: &str) -> Result<()> {
+        self.ctx.deregister_udwf(name);
+        Ok(())
+    }
+
+    /// Create and register a simple scalar UDF from a closure
+    pub fn create_scalar_udf(
+        &self,
+        name: impl Into<String>,
+        input_types: Vec<DataType>,
+        return_type: DataType,
+        func: impl Fn(&[ArrayRef]) -> Result<ArrayRef> + Send + Sync + 'static,
+    ) -> ScalarUDF {
+        let udf = builders::create_scalar_udf(name, input_types, return_type, func);
+        self.register_udf(udf.clone());
+        udf
+    }
+
+    /// Create and register a scalar UDF with custom volatility
+    pub fn create_scalar_udf_with_volatility(
+        &self,
+        name: impl Into<String>,
+        input_types: Vec<DataType>,
+        return_type: DataType,
+        volatility: Volatility,
+        func: impl Fn(&[ArrayRef]) -> Result<ArrayRef> + Send + Sync + 'static,
+    ) -> ScalarUDF {
+        let udf = builders::create_scalar_udf_with_volatility(
+            name,
+            input_types,
+            return_type,
+            volatility,
+            func,
+        );
+        self.register_udf(udf.clone());
+        udf
+    }
+
+    /// Create and register an aggregate UDF
+    pub fn create_aggregate_udf(
+        &self,
+        name: impl Into<String>,
+        input_types: Vec<DataType>,
+        return_type: DataType,
+        accumulator: impl Fn() -> Box<dyn Accumulator> + Send + Sync + 'static,
+    ) -> AggregateUDF {
+        let udaf = builders::create_aggregate_udf(name, input_types, return_type, accumulator);
+        self.register_udaf(udaf.clone());
+        udaf
+    }
+
+    /// Create and register a window UDF
+    pub fn create_window_udf(
+        &self,
+        name: impl Into<String>,
+        input_types: Vec<DataType>,
+        return_type: DataType,
+        partition_evaluator: impl Fn() -> Box<dyn PartitionEvaluator> + Send + Sync + 'static,
+    ) -> WindowUDF {
+        let udwf = builders::create_window_udf(
+            name,
+            input_types,
+            return_type,
+            partition_evaluator,
+        );
+        self.register_udwf(udwf.clone());
+        udwf
+    }
+
+    /// List all registered scalar UDFs
+    pub fn list_udfs(&self) -> Vec<String> {
+        // This would need to be implemented by accessing internal state
+        // For now, return empty as DataFusion doesn't expose a list method
+        vec![]
+    }
+
+    /// List all registered aggregate UDFs
+    pub fn list_udafs(&self) -> Vec<String> {
+        // This would need to be implemented by accessing internal state
+        vec![]
+    }
+
+    /// List all registered window UDFs
+    pub fn list_udwfs(&self) -> Vec<String> {
+        // This would need to be implemented by accessing internal state
+        vec![]
     }
 }
 
