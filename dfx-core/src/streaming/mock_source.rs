@@ -25,6 +25,8 @@ use futures::Stream;
 use rand::{thread_rng, Rng};
 use tokio::time::{interval, Interval, MissedTickBehavior};
 
+use crate::streaming::table_provider::StreamingTableProvider;
+
 /// Configuration for the mock stream source
 #[derive(Debug, Clone)]
 pub struct MockStreamConfig {
@@ -66,6 +68,10 @@ pub struct MockStreamProvider {
 
 impl MockStreamProvider {
     pub fn new(config: MockStreamConfig) -> Self {
+        // Register this as a streaming provider
+        use crate::streaming::table_provider::register_streaming_provider;
+        register_streaming_provider("mock_stream");
+        
         Self { config }
     }
 
@@ -127,6 +133,34 @@ impl TableProvider for MockStreamProvider {
             projected_schema,
             projection.cloned(),
         )))
+    }
+}
+
+/// Mark MockStreamProvider as a streaming source
+impl StreamingTableProvider for MockStreamProvider {
+    fn is_streaming(&self) -> bool {
+        true
+    }
+    
+    fn watermark_column(&self) -> Option<&str> {
+        if self.config.include_watermark {
+            Some("_watermark")
+        } else {
+            None
+        }
+    }
+    
+    fn event_time_column(&self) -> Option<&str> {
+        // Find the first timestamp column in the schema
+        self.config.schema.fields()
+            .iter()
+            .find(|f| matches!(f.data_type(), DataType::Timestamp(_, _)))
+            .map(|f| f.name().as_str())
+    }
+    
+    fn idle_time(&self) -> Option<Duration> {
+        // Use generation interval as idle time
+        self.config.generation_interval
     }
 }
 
