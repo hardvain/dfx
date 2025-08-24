@@ -400,6 +400,204 @@ pub struct RateLimitedTableProvider {
 
 ---
 
+## Phase 2.5: Watermark System
+
+### Architecture Decision: Hybrid Approach
+
+Based on analysis of Arroyo, Flink, and Spark Structured Streaming, we'll use a **hybrid approach** for watermark handling:
+
+#### Comparison of Approaches
+
+| System | Approach | Implementation | Pros | Cons |
+|--------|----------|---------------|------|------|
+| **Arroyo** | Operator-embedded | Code generation, watermarks compiled into operators | Zero overhead, optimal performance | Requires code generation |
+| **Flink** | Operator-embedded | All operators implement watermark interfaces | Consistent, predictable | Must modify all operators |
+| **Spark** | Wrapper-based | Watermark nodes in logical plan | Works with existing operators | Additional wrapper overhead |
+| **DFX (Ours)** | Hybrid | Metadata for existing ops, embedded for new streaming ops | Works with DataFusion, efficient | Two patterns to maintain |
+
+#### Our Implementation Strategy
+
+1. **Metadata-based for existing DataFusion operators**: Watermarks flow through RecordBatch metadata
+   - FilterExec, ProjectionExec, etc. pass watermarks unchanged
+   - No modifications to DataFusion core required
+
+2. **Embedded for new streaming operators**: Watermark logic built into operator
+   - TumblingWindowExec, SlidingWindowExec have watermark handling
+   - Direct access to watermark for triggering decisions
+
+3. **Wrapper operators only for specific needs**:
+   - WatermarkAssignerExec: Injects watermarks into stream
+   - WatermarkFilterExec: Drops late data based on watermarks
+
+#### Watermark Propagation Flow
+
+```
+KafkaSourceExec (generates watermarks)
+    ↓ [watermark in metadata]
+FilterExec (passes through unchanged)
+    ↓ [watermark in metadata]
+WatermarkAssignerExec (updates watermark based on strategy)
+    ↓ [watermark in metadata]
+TumblingWindowExec (reads watermark, triggers windows)
+    ↓ [watermark in metadata]
+SinkExec
+```
+
+### Watermark Core Types
+
+```rust
+/// Watermark representation
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Watermark {
+    /// Event time watermark (milliseconds since epoch)
+    EventTime(i64),
+    /// No more data will arrive (end of stream)
+    MaxWatermark,
+}
+
+/// Watermark generation strategy
+pub enum WatermarkStrategy {
+    /// Fixed delay behind maximum observed timestamp
+    BoundedOutOfOrderness { 
+        max_delay: Duration 
+    },
+    
+    /// Monotonically increasing timestamps (no late data)
+    AscendingTimestamps,
+    
+    /// Periodic watermark generation
+    Periodic { 
+        interval: Duration,
+        extractor: Box<dyn TimestampExtractor>,
+    },
+    
+    /// Custom watermark generator
+    Custom(Box<dyn WatermarkGenerator>),
+    
+    /// No watermarks generated
+    NoWatermarks,
+}
+
+/// Trait for watermark generation
+pub trait WatermarkGenerator: Send + Sync {
+    /// Called for each event to potentially update watermark
+    fn on_event(&mut self, timestamp: i64, current_watermark: i64) -> Option<Watermark>;
+    
+    /// Called periodically to emit watermarks
+    fn on_periodic_emit(&mut self, current_time: i64) -> Option<Watermark>;
+}
+
+/// Bounded out-of-orderness implementation
+pub struct BoundedOutOfOrdernessGenerator {
+    max_delay: Duration,
+    max_timestamp: i64,
+    last_emitted_watermark: i64,
+}
+
+impl WatermarkGenerator for BoundedOutOfOrdernessGenerator {
+    fn on_event(&mut self, timestamp: i64, _current_watermark: i64) -> Option<Watermark> {
+        self.max_timestamp = self.max_timestamp.max(timestamp);
+        let potential_watermark = self.max_timestamp - self.max_delay.as_millis() as i64;
+        
+        if potential_watermark > self.last_emitted_watermark {
+            self.last_emitted_watermark = potential_watermark;
+            Some(Watermark::EventTime(potential_watermark))
+        } else {
+            None
+        }
+    }
+    
+    fn on_periodic_emit(&mut self, _current_time: i64) -> Option<Watermark> {
+        // For bounded out-of-orderness, we emit on events
+        None
+    }
+}
+```
+
+### Watermark Propagation Utilities
+
+```rust
+/// Extract watermark from RecordBatch metadata
+pub fn extract_watermark(batch: &RecordBatch) -> Option<Watermark> {
+    batch.schema()
+        .metadata()
+        .get("watermark")
+        .and_then(|w| w.parse::<i64>().ok())
+        .map(Watermark::EventTime)
+}
+
+/// Attach watermark to RecordBatch metadata
+pub fn attach_watermark(batch: RecordBatch, watermark: Watermark) -> RecordBatch {
+    let mut metadata = batch.schema().metadata().clone();
+    
+    match watermark {
+        Watermark::EventTime(ts) => {
+            metadata.insert("watermark".to_string(), ts.to_string());
+        }
+        Watermark::MaxWatermark => {
+            metadata.insert("watermark".to_string(), "MAX".to_string());
+        }
+    }
+    
+    let schema = Arc::new(Schema::new_with_metadata(
+        batch.schema().fields().to_vec(),
+        metadata,
+    ));
+    
+    RecordBatch::try_new(schema, batch.columns().to_vec()).unwrap()
+}
+
+/// Multiple input watermark alignment
+pub struct WatermarkAligner {
+    input_watermarks: Vec<Option<i64>>,
+    alignment_strategy: AlignmentStrategy,
+}
+
+pub enum AlignmentStrategy {
+    /// Use minimum watermark from all inputs
+    MinWatermark,
+    /// Use maximum watermark from all inputs
+    MaxWatermark,
+    /// Wait for all inputs to have watermarks
+    WaitForAll,
+}
+
+impl WatermarkAligner {
+    pub fn update_input(&mut self, input_idx: usize, watermark: Option<i64>) {
+        self.input_watermarks[input_idx] = watermark;
+    }
+    
+    pub fn compute_output_watermark(&self) -> Option<i64> {
+        match self.alignment_strategy {
+            AlignmentStrategy::MinWatermark => {
+                self.input_watermarks
+                    .iter()
+                    .filter_map(|&w| w)
+                    .min()
+            }
+            AlignmentStrategy::MaxWatermark => {
+                self.input_watermarks
+                    .iter()
+                    .filter_map(|&w| w)
+                    .max()
+            }
+            AlignmentStrategy::WaitForAll => {
+                if self.input_watermarks.iter().all(|w| w.is_some()) {
+                    self.input_watermarks
+                        .iter()
+                        .filter_map(|&w| w)
+                        .min()
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+```
+
+---
+
 ## Phase 3: Streaming Operators (Plan Extensions)
 
 ### 3.1 Logical Plan Nodes
