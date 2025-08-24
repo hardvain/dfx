@@ -34,9 +34,9 @@
 ### 4. **Streaming Components** (High Priority)
 - **Streaming Operators** (`src/streaming/operators/window.rs`)
   - ✅ DONE: Implement tumbling window operator
-  - TODO: Complete sliding window operator implementation
-  - TODO: Complete session window operator implementation
-  - TODO: Implement keyed stream operations
+  - ✅ DONE: Implement sliding window operator
+  - ✅ DONE: Implement session window operator
+  - TODO: Implement keyed stream operations (partition by key)
   
 - **State Management** (`src/streaming/state/mod.rs:2`)
   - TODO: Implement state backends (RocksDB, in-memory)
@@ -148,8 +148,8 @@ Found in:
 
 ### Immediate (P0)
 1. Fix error handling with proper Result types
-2. ✅ PARTIALLY DONE: Implement streaming operators (tumbling window complete, sliding/session pending)
-3. Complete state management
+2. ✅ DONE: Implement streaming window operators (tumbling, sliding, and session windows complete)
+3. Complete state management and keyed streams
 
 ### Short-term (P1)
 1. Implement at least one external catalog (Iceberg recommended)
